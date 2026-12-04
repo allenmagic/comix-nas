@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build:
-    # ARM 原生 runner：无交叉编译开销，和本地 x86 交叉编译相比通常快 2-3 倍
+    # ARM 原生 runner：无交叉编译开销，比 x86 交叉编译快
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
 
@@ -44,7 +44,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build
-          # 只取目标 tag 的单个提交，避免拉整个历史
           git clone --depth 1 --branch "${KERNEL_REF}" \
             "${KERNEL_REPO}" "${KERNEL_DIR}"
           git -C "${KERNEL_DIR}" log --oneline -1
@@ -52,7 +51,6 @@ jobs:
       - name: Apply drivers, patches and board DTS
         run: |
           set -euo pipefail
-          # 脚本默认 KERNEL_SRC 指向 kernel/linux，这里用 --kernel-src 指向 CI 的克隆
           ./scripts/build-kernel.sh \
             --kernel-src "${KERNEL_DIR}" \
             --targets "" \
@@ -70,41 +68,69 @@ jobs:
           mkdir -p out
           cd "${KERNEL_DIR}"
           KREL="$(make -s kernelrelease)"
+          echo "KREL=${KREL}" >> "${GITHUB_ENV}"
 
-          cp arch/arm64/boot/Image                   "${GITHUB_WORKSPACE}/out/"
+          cp arch/arm64/boot/Image "${GITHUB_WORKSPACE}/out/"
           cp arch/arm64/boot/dts/realtek/rtd1296-comix-sy100.dtb "${GITHUB_WORKSPACE}/out/"
-          cp .config                                 "${GITHUB_WORKSPACE}/out/config-${KREL}"
-          [ -f System.map ] && cp System.map          "${GITHUB_WORKSPACE}/out/System.map-${KREL}"
+          cp .config "${GITHUB_WORKSPACE}/out/config"
 
-          # 模块（若目标含 modules）
-          if [ -d .tmp_versions ] || find . -name '*.ko' -print -quit | grep -q .; then
-            tar -czf "${GITHUB_WORKSPACE}/out/modules-${KREL}.tar.gz" \
-              --transform "s|^\./||" \
-              $(find . -name '*.ko' -o -name 'modules.*' | head -2000) 2>/dev/null || \
-              echo "no modules to package"
+          [ -f System.map ] && cp System.map "${GITHUB_WORKSPACE}/out/"
+
+          # 模块打包（arm64 内核模块 + 依赖信息），install 到临时目录再打
+          if [ -d lib/modules ] || find . -name '*.ko' -print -quit | grep -q .; then
+            make -s INSTALL_MOD_PATH="${GITHUB_WORKSPACE}/out/modroot" \
+                     INSTALL_MOD_STRIP=1 modules_install
+            tar -C "${GITHUB_WORKSPACE}/out/modroot" -czf \
+                "${GITHUB_WORKSPACE}/out/modules-${KREL}.tar.gz" lib
+            rm -rf "${GITHUB_WORKSPACE}/out/modroot"
           fi
 
-          echo "KREL=${KREL}" >> "${GITHUB_ENV}"
-          ls -lh "${GITHUB_WORKSPACE}/out/"
+          # 打包成一个 tar，方便直接下载
+          cd "${GITHUB_WORKSPACE}/out"
+          tar -czf "sy100-kernel-${KERNEL_REF}.tar.gz" \
+              Image rtd1296-comix-sy100.dtb config \
+              $( [ -f System.map ] && echo System.map ) \
+              $( [ -f "modules-${KREL}.tar.gz" ] && echo "modules-${KREL}.tar.gz" )
+
+          ls -lh
 
       - name: Verify image format
         run: |
           set -euo pipefail
           cd out
-          # U-Boot 2015 的 `go` 直接跳到裸 ARM64 Image；
-          # 若开头是 4d5a（"MZ"，EFI stub 的 PE 头）则跳转会崩，必须拦下。
+          # U-Boot 2015.07 的 `go` 直接跳到裸 ARM64 Image。
+          # 若开头是 4d5a40fa（"MZ"，EFI stub 的 PE 头）则跳转会崩，
+          # U-Boot 随后 bootr 回退到原厂系统。
           HEAD="$(xxd -p -l 4 Image)"
           echo "Image header: ${HEAD}"
-          if [ "${HEAD}" = "4d5a40fa" ]; then
-            echo "::error::Image 带 EFI stub（头部 MZ），U-Boot 2019 的 go 会崩"
+          [ "${HEAD}" = "4d5a40fa" ] && {
+            echo "::error::Image 带 EFI stub（头部 MZ），U-Boot 的 go 会崩"
             exit 1
-          fi
-          echo "✅ 裸 ARM64 Image"
-          echo "大小: $(stat -c %s Image) 字节"
+          }
+          echo "✅ 裸 ARM64 Image，$(stat -c %s Image) 字节"
 
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: sy100-kernel-${{ inputs.kernel_ref }}
-          path: out/
-          retention-days: 30
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 同一天多次构建复用同一个 Release，资产用 --clobber 覆盖
+          TAG="sy100-${KERNEL_REF}"
+
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" \
+              --title "SY-100 kernel ${KERNEL_REF}" \
+              --notes "Comix SY-100 (RTD1296) mainline kernel
+
+          - kernel: ${KERNEL_REF}
+          - release: ${KREL}
+          - commit: ${{ github.sha }}
+          - built on: ubuntu-24.04-arm (native aarch64)"
+          fi
+
+          cd out
+          gh release upload "${TAG}" \
+            "sy100-kernel-${KERNEL_REF}.tar.gz" \
+            Image rtd1296-comix-sy100.dtb \
+            --clobber
+          echo "✅ 已发布 ${TAG}"
