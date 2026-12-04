@@ -1,0 +1,33 @@
+Subject: [PATCH] phy: realtek: add the RTD129x SATA PHY
+
+Ported from vendor kernel 4.9.330 phy-rtk-sata.c (carried forward to 6.18 by
+Fireblossom/wd-mch-kernel). Provides the Realtek SATA PHY used by
+RTD1295/RTD1296: the 48-entry phy-param table, the 6-entry TX driving table
+and the RX sense table are built into the driver, so a board only has to set
+"spread-spectrum" and "tx-driving".
+
+The AHCI controller itself runs on the generic ahci_platform driver.
+
+--- a/drivers/phy/realtek/Kconfig
++++ b/drivers/phy/realtek/Kconfig
+@@ -30,3 +30,13 @@
+ 	  of the parameters.
+ 
+ endif # ARCH_REALTEK || COMPILE_TEST
++
++config PHY_RTK_RTD_SATAPHY
++	tristate "Realtek RTD SATA PHY Transceiver Driver"
++	depends on ARCH_REALTEK || COMPILE_TEST
++	depends on HAS_IOMEM
++	select GENERIC_PHY
++	help
++	  Enable this to support the Realtek RTD129x SATA PHY.
++	  The RTD1295/RTD1296 boards pair this PHY with the generic
++	  ahci_platform AHCI controller.
+--- a/drivers/phy/realtek/Makefile
++++ b/drivers/phy/realtek/Makefile
+@@ -1,3 +1,4 @@
++obj-$(CONFIG_PHY_RTK_RTD_SATAPHY)	+= phy-rtk-sata.o
+ # SPDX-License-Identifier: GPL-2.0
+ obj-$(CONFIG_PHY_RTK_RTD_USB2PHY)	+= phy-rtk-usb2.o
+ obj-$(CONFIG_PHY_RTK_RTD_USB3PHY)	+= phy-rtk-usb3.o

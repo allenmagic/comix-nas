@@ -1,0 +1,24 @@
+# 内核源码树（CI 自己 clone，本地 2GB）
+kernel/linux/
+
+# 构建产物
+usb-staging/
+rootfs/work/
+*.img
+*.dtb
+*.o
+*.ko
+
+# 反编译的厂商文件（体积大、含设备信息）
+dts/istoreos/
+dts/ds218_bak/
+dts/openwrt/
+rootfs/*.tar.gz
+rootfs/*.tar.xz
+
+# 备份（含 SN/MAC/密码等设备指纹）
+backup/
+
+# 临时
+*.log
+*.pre.dts
